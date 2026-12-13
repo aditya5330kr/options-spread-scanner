@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Read-only cross-exchange options spread scanner."><title>Options Spread Scanner</title><style>:root{color-scheme:dark;--bg:#0b1117;--panel:#121d26;--border:#2a3944;--quiet:#a5b8c5;--ink:#f3f7f8;--mint:#94f4cd;--gold:#ffd397}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0%,#183339 0%,var(--bg) 42%);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:1250px;padding:44px 23px;margin:auto}header{margin-bottom:26px}h1{font-size:clamp(32px,6vw,66px);line-height:1.02;margin:16px 0 12px;letter-spacing:-.055em}.intro{margin:0;color:var(--quiet);max-width:58ch}.eyebrow{display:flex;align-items:center;gap:10px;letter-spacing:.14em;font-size:13px;font-weight:750;color:var(--mint)}.logo{font-size:24px}.pill{border:1px solid var(--border);padding:3px 9px;border-radius:20px;font-size:11px;color:var(--quiet)}.panel{border:1px solid var(--border);border-radius:15px;background:var(--panel);margin-bottom:17px;padding:20px}.bar,.table-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:17px}.toggle{display:flex;gap:5px;padding:4px;background:#0d151d;border-radius:10px}button,select,input[type=number]{padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:#0d151d;color:var(--ink);font:inherit}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button[aria-pressed=true]{background:var(--mint);color:#0a2920;border-color:var(--mint);font-weight:700}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}.filters label{display:flex;flex-direction:column;gap:5px}.filters select,.filters input{width:100%;min-width:0}label,#count,small,.minor{font-size:14px;color:var(--quiet)}.checks{display:flex;gap:12px 22px;flex-wrap:wrap;margin-top:12px}.checks input{accent-color:#76e7b7}#state{margin:12px 0 2px}#feeds{font-size:14px;color:var(--quiet)}h2{margin:0;font-size:21px}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--border);font-size:14px}th{background:#162630;color:#c5d6e0}.good{color:var(--mint);font-weight:750}.warn{color:var(--gold)}.numeric{text-align:right}.minor{display:block;font-size:12px}summary{cursor:pointer;font-weight:700}a{color:var(--mint)}:focus-visible{outline:2px solid var(--mint);outline-offset:3px}@media(max-width:550px){main{padding:26px 12px}.panel{padding:13px}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin-top:12px}.metric{background:#0d151d;border:1px solid var(--border);padding:8px 10px;border-radius:8px}.metric strong{display:block;font-size:18px}.metric span{font-size:13px;color:var(--quiet)}
+
+.leg{font-weight:750}.leg .minor{font-weight:400}
+</style><script type="module">const months = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ');
+const v = n => n === null || n === '' || n === undefined ? NaN : Number(n);
+const pos = n => Number.isFinite(n) && n > 0;
+function date(day, month, year) { return /^\d+$/.test(day) && month >= 1 && month <= 12 ? `20${year}-${String(month).padStart(2, '0')}-${day.padStart(2,'0')}` : null; }
+const eligible = r => r && r.date && (pos(r.bid) || pos(r.ask)) && pos(r.strike) && !(pos(r.bid) && pos(r.ask) && r.bid > r.ask);
+function delta(data) { return data.map(i => { const m = /^([CP])-([A-Z0-9]+)-(\d+(?:\.\d+)?)-(\d{2})(\d{2})(\d{2})$/.exec(i.symbol); if(!m || (i.product_trading_status && i.product_trading_status !== 'operational')) return null;
+return {venue:'Delta India', type:m[1], asset:m[2], lot:v(i.contract_value), strike:+m[3], date:date(m[4],+m[5],m[6]), time:'12:00', quote:'USD', bid:v(i.quotes?.best_bid), ask:v(i.quotes?.best_ask), bidQty:v(i.quotes?.bid_size)*v(i.contract_value), askQty:v(i.quotes?.ask_size)*v(i.contract_value), ts: v(i.timestamp)/1000, symbol:i.symbol}; }).filter(eligible); }
+function other(data, venue, ts) { return data.map(i => { const m = /^([A-Z0-9]+)(?:_USDC)?-(\d{1,2})([A-Z]{3})(\d{2})-(\d+(?:\.\d+)?)-([CP])(?:-(USDT|USDC))?$/.exec(i.symbol || i.instrument_name);
+if(!m || (venue==='Deribit' && i.quote_currency!=='USDC'))return null;
+return {venue,asset:m[1],type:m[6],strike:+m[5],date:date(m[2],months.indexOf(m[3])+1,m[4]),time:'08:00',quote:venue==='Deribit'?'USDC':m[7]||'USDC',bid:v(i.bid1Price ?? i.bidPrice ?? i.bid_price),ask:v(i.ask1Price ?? i.askPrice ?? i.ask_price),bidQty:v(i.bid1Size ?? i.bidSize),askQty:v(i.ask1Size ?? i.askSize),ts:v(i.creation_timestamp ?? ts),symbol:i.symbol || i.instrument_name}; }).filter(eligible); }
+const market = r => [r.asset,r.type,r.strike,r.date].join('|');
+function pairs(a,b,opts={}){ const {strict=false,deltaOnly=false,cost=0,now=Date.now(),maxAge=60000}=opts; const m=new Map(); for(const y of b){const k=market(y); if(!m.has(k))m.set(k,[]);m.get(k).push(y);}
+return a.flatMap(x=>(m.get(market(x))||[]).flatMap(y=>{const exact=!!x.time&&x.time===y.time;if(strict&&!exact)return []; if([x,y].some(z=>!Number.isFinite(z.ts)||now-z.ts>maxAge||z.ts-now>30000||Date.parse(z.date+'T'+(z.time||'00:00')+':00Z')<=now))return [];
+const dirs=(deltaOnly?[[x,y]]:[[x,y],[y,x]]).filter(([buy,sell])=>pos(buy.ask)&&pos(sell.bid)).sort(([a,b],[c,d])=>(d.bid-c.ask)-(b.bid-a.ask));
+if(!dirs.length)return [];
+const [buy,sell]=dirs[0],gap=sell.bid-buy.ask, net=gap-cost;
+return [{x,y,buy,sell,gap,net,pct:100*gap/buy.ask,size:pos(buy.askQty)&&pos(sell.bidQty)?Math.min(buy.askQty,sell.bidQty):null,exact}];})); }
+
+function deltaUpdate(seed,msg){if(!seed||msg.type!=='ob_l1'||msg.sy!==seed.symbol)return null;const ts=v(msg.ts)/1000;if(!pos(ts)||ts<seed.ts)return null;const r={...seed,ts,bid:v(msg.bp),ask:v(msg.ap),bidQty:v(msg.bs)*seed.lot,askQty:v(msg.as)*seed.lot};return eligible(r)?r:{...r,bid:NaN,ask:NaN};}
+const feeds = {
+ delta:'https://api.india.delta.exchange/v2/tickers?contract_types=call_options,put_options&underlying_asset_symbols=',
+ bybit:'https://api.bybit.com/v5/market/tickers?category=option&baseCoin=',
+ deribit:'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=USDC&kind=option'
+};
+const get=async(url,signal)=>{const r=await fetch(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(8500)]),cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json();};
+const fresh=(r,now)=>Number.isFinite(r.ts)&&now-r.ts<20000&&r.ts-now<30000;
+function startFeeds(coins, venues, onUpdate) {
+ const abort=new AbortController(), signal=abort.signal, books={Delta:new Map(),Bybit:new Map(),Deribit:new Map()};
+ const states={Delta:'Connecting',Bybit:'Connecting',Deribit:'Connecting'}, last={Delta:0,Bybit:0};
+ let sockets=[], beats=[], reloadTimer, frame, retries=[], loadBusy=false, dirty=true, lastFrame=0, lastSnapshot=0;
+ const subscriptions={Delta:new Set(),Bybit:new Set()};
+ function send(ws,m){if(ws.readyState===1)ws.send(JSON.stringify(m));}
+ function watch(name,url,sub,onQuote){let delay=1000;
+  const open=()=>{if(signal.aborted)return;const ws=new WebSocket(url);sockets.push(ws);let beat;
+   ws.onopen=()=>{if(signal.aborted){ws.close();return;}states[name]='Connected · waiting for quotes';sub(ws,[...subscriptions[name]]);if(name==='Bybit'){beat=setInterval(()=>send(ws,{op:'ping'}),20000);beats.push(beat);}dirty=true;};
+   ws.onmessage=e=>{if(signal.aborted)return;try{const m=JSON.parse(e.data);if(onQuote(m)){last[name]=Date.now();states[name]='Streaming';dirty=true;delay=1000;}}catch{}};
+   ws.onclose=e=>{clearInterval(beat);sockets=sockets.filter(x=>x!==ws);if(signal.aborted)return;states[name]='Stream unavailable';dirty=true;delay=Math.min(delay*2,60000);retries.push(setTimeout(open,delay));};
+   ws.onerror=()=>{if(!signal.aborted){states[name]='Stream unavailable';dirty=true;}};
+  };open();
+ }
+ const subD=(w,arr)=>{if(arr.length)send(w,{type:'subscribe',payload:{channels:[{name:'ob_l1',symbols:arr}]}});};
+ const subB=(w,arr)=>{for(let k=0;k<arr.length;k+=90)send(w,{op:'subscribe',args:arr.slice(k,k+90).map(s=>'tickers.'+s)});};
+ let deltaOpen=false, bybitOpen=false;
+ function subscribe(name,values){
+  const set=subscriptions[name];const added=values.filter(v=>!set.has(v));if(!added.length)return;
+  added.forEach(v=>set.add(v));const cb=name==='Delta'?subD:subB;
+  if(name==='Delta'&&!deltaOpen){
+   deltaOpen=true;watch(name,'wss://public-socket.india.delta.exchange',subD,m=>{
+    const book=books.Delta,q=deltaUpdate(book.get(m.sy),m);if(!q)return false;book.set(q.symbol,q);return true;
+   });
+  } else if(name==='Bybit'&&!bybitOpen) {
+   bybitOpen=true;watch(name,'wss://stream.bybit.com/v5/public/option',subB,m=>{
+    if(m.type!=='snapshot'||!m.data?.symbol||!subscriptions.Bybit.has(m.data.symbol))return false;
+    const old=books.Bybit.get(m.data.symbol);if(old&&old.ts>Number(m.ts))return false;
+    const [q]=other([m.data],'Bybit',m.ts);
+    if(q)books.Bybit.set(q.symbol,q);else books.Bybit.delete(m.data.symbol);
+    return !!(q||old);
+   });
+  } else {
+   const host=name==='Delta'?'public-socket.india.delta.exchange':'stream.bybit.com';
+   const ws=sockets.find(s=>new URL(s.url).hostname===host&&s.readyState===1);if(ws)cb(ws,added);
+  }
+ }
+ const merge=(book,arr)=>{for(const row of arr){const old=book.get(row.symbol);if(!old||old.ts<=row.ts)book.set(row.symbol,row);}};
+ function markSnapshot(name, ok){if(Date.now()-last[name]>15000)states[name]=ok?'Snapshot · not streaming':'Unavailable';dirty=true;}
+ async function snapshots(){
+  if(loadBusy||signal.aborted||document.hidden)return;loadBusy=true;
+  const req=[get(feeds.delta+coins.join(','),signal).then(d=>{
+    if(!d.success||!Array.isArray(d.result))throw Error('invalid Delta data');
+    const entries=delta(d.result).filter(r=>coins.includes(r.asset));
+    merge(books.Delta,entries);markSnapshot('Delta',true);
+    subscribe('Delta',[...new Set(entries.map(r=>r.asset+'-'+r.date.slice(8,10)+r.date.slice(5,7)+r.date.slice(2,4)))]);
+  }).catch(()=>markSnapshot('Delta',false))];
+  if(venues.includes('Bybit'))req.push(Promise.allSettled(coins.map(coin=>get(feeds.bybit+coin,signal).then(d=>{
+    if(d.retCode!==0||!Array.isArray(d.result?.list))throw Error('invalid Bybit data');
+    return {symbols:d.result.list.map(i=>i.symbol).filter(s=>typeof s==='string'&&s.startsWith(coin+'-')),entries:other(d.result.list,'Bybit',d.time)};
+  }))).then(all=>{
+    const ok=all.filter(r=>r.status==='fulfilled').map(r=>r.value);if(signal.aborted)return;markSnapshot('Bybit',ok.length>0);
+    merge(books.Bybit,ok.flatMap(r=>r.entries));
+    // One connection: cap the full topic list, including symbol characters, below the documented limit.
+    let chars=[...subscriptions.Bybit].reduce((n,s)=>n+s.length+13,0), selected=[];
+    for(const s of [...new Set(ok.flatMap(r=>r.symbols))])if(!subscriptions.Bybit.has(s)&&chars+s.length+13<19800){chars+=s.length+13;selected.push(s);}
+    subscribe('Bybit',selected);
+  }));
+  if(venues.includes('Deribit'))req.push(get(feeds.deribit,signal).then(d=>{if(!Array.isArray(d.result))throw Error('unavailable');books.Deribit.clear();merge(books.Deribit,other(d.result,'Deribit').filter(r=>coins.includes(r.asset)));states.Deribit='Snapshot only';dirty=true;}).catch(()=>{states.Deribit='Unavailable';dirty=true;}));
+  await Promise.allSettled(req);loadBusy=false;lastSnapshot=Date.now();dirty=true;
+ }
+ function draw(){if(signal.aborted||document.hidden)return;const now=Date.now();if(!dirty&&now-lastFrame<950)return;
+  dirty=false;lastFrame=now;
+  const snap={};for(const [name,book] of Object.entries(books))snap[name]=[...book.values()].filter(r=>fresh(r,now));
+  onUpdate([snap.Delta,[...snap.Bybit,...snap.Deribit]],{...states,Delta:last.Delta&&now-last.Delta>15000&&states.Delta==='Streaming'?'Stream quiet':states.Delta,Bybit:last.Bybit&&now-last.Bybit>15000&&states.Bybit==='Streaming'?'Stream quiet':states.Bybit},snap,lastSnapshot,loadBusy);
+ }
+ void snapshots();frame=setInterval(draw,300);reloadTimer=setInterval(snapshots,12000);draw();
+ return {refresh:snapshots,stop(){abort.abort();clearInterval(frame);clearInterval(reloadTimer);for(const t of beats)clearInterval(t);for(const t of retries)clearTimeout(t);for(const s of sockets)if(s.readyState<2)s.close();}};
+}
+const $=id=>document.getElementById(id);
+let data=[], controller=null, busy=false, error='';
+const coins=()=> $('asset').value==='ALL'?['BTC','ETH','XAUT']:[$('asset').value];
+const us = new Intl.NumberFormat('en-US',{maximumFractionDigits:4,minimumFractionDigits:2});
+const ist = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const clean = n => Number.isFinite(n)&&n>0?us.format(n):'—';
+const stamp = (q) => q.time ? ist.format(new Date(q.date+'T'+q.time+':00Z')) : q.date+' · time unknown';
+const labelMoney=n=> (n<0?'−':'')+'$'+us.format(Math.abs(n));
+const n=(tag,txt,cls)=>{const el=document.createElement(tag);if(txt!=null)el.textContent=txt;if(cls)el.className=cls;return el;};
+function show(rows) {
+ const tbody=$('rows');const fragment=document.createDocumentFragment();
+ $('count').textContent=rows.length>250?`Showing 250 of ${rows.length}`:`${rows.length} matched spreads`;
+ $('empty').hidden=rows.length>0;
+ $('empty').textContent=busy?'Reading public feeds…':error || 'No fresh matches with these filters. Try all expiries or change the comparison venue.';
+ for (const r of rows.slice(0,250)) {
+  const tr=n('tr'); const item=n('td',r.x.asset+' '+us.format(r.x.strike).replace(/\.00$/,'')+' '+(r.x.type==='C'?'Call':'Put'));
+  item.append(n('span','Delta '+stamp(r.x)+' · '+r.y.venue+' '+stamp(r.y),'minor'),n('span',r.exact?'Same expiry time':'Different expiry times',r.exact?'minor':'minor warn'));
+  const prices=(q,venue)=>{const td=n('td',clean(q.bid)+' / '+clean(q.ask));td.append(n('span',(venue?q.venue+' · ':'')+q.quote,'minor'));td.title=q.symbol||q.venue;return td;};
+  const side=(q,price)=>{const td=n('td',q.venue,'leg');td.append(n('span',clean(price)+' '+q.quote,'minor'));return td;};
+  const gross=n('td',labelMoney(r.gap),r.gap>0?'good':''); const pct=n('td',(r.pct>0?'+':'')+r.pct.toFixed(2)+'%',r.pct>0?'good':'');
+  tr.append(item,prices(r.x,false),prices(r.y,true),side(r.buy,r.buy.ask),side(r.sell,r.sell.bid),gross,pct,n('td',labelMoney(r.net),r.net>0?'good':''),n('td',r.size===null?'Unknown':clean(r.size)+' '+r.x.asset));fragment.append(tr);
+ } tbody.replaceChildren(fragment);
+}
+function render(){
+ const type=$('type').value, venue=$('venue').value, cost=Math.max(0,Number($('cost').value)||0);
+ const [x=[],y=[]]=data;
+ const all=pairs(x,y,{cost,strict:$('strict').checked,maxAge:20000})
+ .filter(r=>(!venue||r.y.venue===venue)&&(!type||r.x.type===type));
+ const base=$('direction').checked?pairs(x,y,{cost,strict:$('strict').checked,deltaOnly:true,maxAge:20000})
+ .filter(r=>(!venue||r.y.venue===venue)&&(!type||r.x.type===type)&&r.gap>0):all;
+ const expires=$('expiry'), previous=expires.value;
+ const dates=[...new Set(base.map(r=>r.x.date))].sort();
+ const existing=Array.from(expires.options).slice(1).map(o=>o.value);
+ if (dates.join()!==existing.join()){expires.replaceChildren(new Option('All dates',''),...dates.map(d=>new Option(d,d)));if(dates.includes(previous))expires.value=previous;}
+ const min=id=>Math.max(0,Number($(id).value)||0);
+ let rows=base.filter(r=>(!expires.value||r.x.date===expires.value)&&(!$('positive').checked||r.net>0)
+ && (!min('mindiff')||r.gap>=min('mindiff')) && (!min('minpct')||r.pct>=min('minpct'))
+ && (!min('minask')||r.x.ask>=min('minask')));
+ const order=$('sort').value;rows.sort((a,b)=>order==='date'?a.x.date.localeCompare(b.x.date)||b.net-a.net:order==='pct'?b.pct-a.pct:order==='gross'?b.gap-a.gap:b.net-a.net);
+ const metric=(title,val)=>{const d=n('div',null,'metric');d.append(n('span',title),n('strong',val));return d;};
+ $('stats').replaceChildren(metric('Matched contracts',all.length),metric('Higher bid away from Delta',all.filter(r=>r.sell.venue!=='Delta India'&&r.gap>0).length),metric('Rows shown',Math.min(250,rows.length)),metric('Best gap after costs',rows.length?labelMoney(Math.max(...rows.map(r=>r.net))):'—'));
+ show(rows);
+}
+function boot(){
+ controller?.stop();controller=null;data=[];error='';busy=true;
+ $('state').textContent='Connecting to public feeds…';$('feeds').textContent='';render();
+ const venue=$('venue').value,dests=venue?[venue]:['Bybit','Deribit'];
+ controller=startFeeds(coins(),dests,(rows,states,snap,last,b)=>{
+  data=rows;busy=b&&!last;
+  error=(!rows[0].length||!rows[1].length)&&!busy?'No fresh quotes on both sides. Try All available venues or choose a different asset.':'';
+  const streaming=['Delta','Bybit'].filter(k=>states[k]==='Streaming');
+  $('state').textContent=streaming.length
+   ? 'Streaming: '+streaming.join(' + ')+' · Screen updates up to every 0.30 s as quotes arrive'
+   : (busy?'Connecting to public feeds…':'Snapshot mode · Checks about every 12 seconds');
+  $('feeds').textContent=['Delta',...dests].map(k=>k+': '+states[k]+' ('+snap[k].length+' fresh)').join(' · ')+(last?' · Snapshot '+new Date(last).toLocaleTimeString():'');
+  render();
+ });
+}
+$('refresh').onclick=()=>controller?.refresh();
+for(const id of ['asset','venue']) $(id).addEventListener('change',boot);
+for(const id of ['type','expiry','cost','sort','strict','positive','direction','mindiff','minpct','minask']) $(id).addEventListener(['cost','mindiff','minpct','minask'].includes(id)?'input':'change',render);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void controller?.refresh();});
+boot();</script></head>
+<body><main><header><div class="eyebrow"><span class="logo">◈</span> MARKET RESEARCH <span class="pill">READ ONLY</span></div><h1>Options Spread Scanner</h1><p class="intro">Compare option premiums across exchanges. See the best ask, best bid and the gap after your cost allowance.</p></header>
+<section class="panel" aria-label="Scanner controls"><div class="bar"><strong>Live market feeds</strong><button id="refresh" type="button">Refresh</button></div>
+<div class="filters">
+<label>Asset<select id="asset"><option value="ALL">BTC + ETH + XAUT</option><option>BTC</option><option>ETH</option><option>XAUT</option></select></label>
+<label>Option type<select id="type"><option value="">Call &amp; put</option><option value="C">Call</option><option value="P">Put</option></select></label>
+<label>Expiry date<select id="expiry"><option value="">All dates</option></select></label>
+<label>Compare with<select id="venue"><option value="">All available venues</option><option>Bybit</option><option>Deribit</option></select></label>
+<label>Round-trip costs / unit ($)<input id="cost" type="number" min="0" step="0.1" value="0"></label>
+<label>Sort by<select id="sort"><option value="gross">Largest gross gap</option><option value="net">Largest adjusted gap</option><option value="pct">Largest gross gap %</option><option value="date">Nearest date</option></select></label><label>Minimum gap ($)<input id="mindiff" type="number" min="0" step="0.1" value="0"></label><label>Minimum gap (%)<input id="minpct" type="number" min="0" step="0.1" value="0"></label><label>Minimum Delta ask ($)<input id="minask" type="number" min="0" step="0.1" value="0"></label></div>
+<div class="checks"><label><input id="strict" type="checkbox"> Same expiry time only</label><label><input id="positive" type="checkbox"> Positive adjusted gaps only</label><label><input id="direction" type="checkbox" checked> Only higher bids away from Delta</label></div>
+<p id="state" role="status" aria-live="polite"></p><div id="feeds"></div><div id="stats" class="metrics" aria-label="Scanner totals"></div></section>
+<section class="panel results" aria-labelledby="results"><div class="table-title"><h2 id="results">Quote comparison</h2><span id="count"></span></div><div class="table-wrap" tabindex="0" aria-label="Scrollable quote table"><table><thead><tr><th>Option / expiry (IST)</th><th>Delta India<br><small>Bid / ask</small></th><th>Other venue<br><small>Bid / ask</small></th><th scope="col">Buy on<br><small>Ask price</small></th><th scope="col">Sell on<br><small>Bid price</small></th><th>Diff $</th><th>Diff %</th><th>Gap after costs</th><th>Top size</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" hidden></p></section>
+<details class="panel"><summary>How the scanner works</summary><p>It pairs Delta India with another venue by underlying, option type, strike and UTC expiry date. Different or unverified expiry times are labelled; the strict switch excludes them. XAUT is kept separate from other gold symbols. Public streams update the table at most every 300 ms when new quotes arrive. Snapshot feeds refresh more slowly and are labelled.</p><p>When the Delta-only direction filter is active, gross gap = other venue bid minus Delta ask. Otherwise the scanner compares both directions. Gross gap % divides by that ask, not by required margin. The adjusted gap subtracts only the cost allowance you enter. Quotes are per underlying unit; Delta order-book sizes are converted from lots. An unknown size is not an estimate.</p><p>USD, USDT and USDC are compared at assumed 1:1 parity for display, not guaranteed conversion. Deribit uses its linear USDC options only. Buy on and Sell on identify the quoted venues, not trade recommendations. A positive gap is not guaranteed profit: margin, fees, taxes, slippage, different settlement terms and one leg failing to fill can all cause losses. Quotes may move between refreshes. No orders or exchange credentials.</p><p>API references: <a href="https://docs.delta.exchange/">Delta India</a> · <a href="https://bybit-exchange.github.io/docs/v5/market/tickers">Bybit</a> · <a href="https://docs.deribit.com/">Deribit</a></p></details>
+</main></body></html>
